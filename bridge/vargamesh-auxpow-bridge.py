@@ -3,6 +3,8 @@
 import argparse
 import base64
 import hashlib
+import hmac
+import re
 import json
 import struct
 import threading
@@ -24,13 +26,16 @@ VMESH_DEVELOPER_PAYOUT_SCRIPT = bytes.fromhex(
 VMESH_DEVELOPER_FEE_PERCENT = 1
 VMESH_INITIAL_SUBSIDY_SATS = 25 * 100_000_000
 VMESH_SUBSIDY_HALVING_INTERVAL = 1_051_200
+VMESH_MAX_MONEY = 52_560_000 * 100_000_000
+MAX_RPC_BODY = 128 * 1024
+BRIDGE_AUTH_USER = "vmesh-ckpool"
 
 
 def vmesh_reward_split(gbt):
     """(miner, developer) in VMESH sats. Fee only on block subsidy."""
     height = int(gbt["height"])
     total_reward = int(gbt["coinbasevalue"])
-    if height < 0 or total_reward < 0:
+    if height < 0 or not 0 <= total_reward <= VMESH_MAX_MONEY:
         raise ValueError("invalid VMESH height or coinbasevalue")
 
     halvings = height // VMESH_SUBSIDY_HALVING_INTERVAL
@@ -90,6 +95,8 @@ def read_compact(raw, pos):
 
 
 def script_num(n):
+    if n < 0:
+        raise ValueError("negative ScriptNum unsupported")
     if n == 0:
         return b""
 
@@ -143,13 +150,22 @@ def script_int(n):
 
 
 def bits_target(bits):
+    if not 0 <= bits <= 0xffffffff or bits & 0x00800000:
+        raise ValueError("invalid compact target sign or range")
     exp = bits >> 24
     mant = bits & 0x007fffff
+    target = mant >> (8 * (3 - exp)) if exp <= 3 else mant << (8 * (exp - 3))
+    if not 0 < target < (1 << 256):
+        raise ValueError("zero or overflowing compact target")
+    return target
 
-    if exp <= 3:
-        return mant >> (8 * (3 - exp))
 
-    return mant << (8 * (exp - 3))
+def template_target(gbt):
+    bits = int(gbt["bits"], 16)
+    target = bits_target(bits)
+    if "target" in gbt and int(gbt["target"], 16) != target:
+        raise RuntimeError("VMESH GBT target does not match nBits")
+    return target
 
 
 def merkle_root(leaves):
@@ -283,6 +299,8 @@ def coinbase_output(value, script):
 
 def build_child_coinbase(gbt, miner_script, developer_script):
     height = int(gbt["height"])
+    if height < 1:
+        raise ValueError("invalid VMESH child height")
 
     flags = b""
 
@@ -467,12 +485,16 @@ class BridgeCore:
         if not (version & AUXPOW_VERSION_BIT):
             raise RuntimeError("VMESH GBT missing VERSION_AUXPOW")
 
-        if "auxpow_chainid" in gbt and int(gbt["auxpow_chainid"]) != AUXPOW_CHAIN_ID:
+        if gbt.get("auxpow") is not True or gbt.get("auxpow_submit") != "submitblock":
+            raise RuntimeError("VMESH GBT missing required AuxPoW RPC contract")
+
+        if gbt.get("auxpow_chainid") != AUXPOW_CHAIN_ID:
             raise RuntimeError("wrong VMESH auxpow_chainid")
 
-        if "auxpow_childnonce" in gbt and int(gbt["auxpow_childnonce"]) != AUXPOW_NONCE:
+        if gbt.get("auxpow_childnonce") != AUXPOW_NONCE:
             raise RuntimeError("wrong VMESH auxpow_childnonce")
 
+        template_target(gbt)
         return version
 
     def _build_user_state(self, gbt, miner_script, miner_address):
@@ -517,7 +539,7 @@ class BridgeCore:
         if len(commitment) != 44:
             raise RuntimeError("commitment != 44 bytes")
 
-        target = int(gbt["target"], 16) if gbt.get("target") else bits_target(bits)
+        target = template_target(gbt)
         parent_prev = synthetic_parent_prev(gbt["previousblockhash"])
         miner_value, developer_value = vmesh_reward_split(gbt)
 
@@ -614,7 +636,7 @@ class BridgeCore:
         gbt = self.node.call("getblocktemplate", [{"rules": ["segwit"]}])
         self._validate_child_template(gbt)
         bits = int(gbt["bits"], 16)
-        target = int(gbt["target"], 16) if gbt.get("target") else bits_target(bits)
+        target = template_target(gbt)
         parent_prev = synthetic_parent_prev(gbt["previousblockhash"])
 
         return {
@@ -907,7 +929,10 @@ class BridgeCore:
                         last=False
                     )
 
-            return result
+            # CKPool treats BIP22 "duplicate" as a new accepted solve.
+            # After a bridge restart native Core can remember a prior child
+            # even though this process has not seen it. Do not count it twice.
+            return "duplicate-vmesh-child" if result == "duplicate" else result
 
     def handle(self, method, params):
         if method == "getblocktemplate":
@@ -1034,28 +1059,49 @@ class BridgeCore:
         )
 
 
+def bridge_auth_value(secret):
+    # Keep the header bounded to CKPool's fixed HTTP header allowance.
+    if not re.fullmatch(r"[A-Za-z0-9_-]{32,64}", secret) or secret.startswith("CHANGE_ME"):
+        raise ValueError("bridge secret must be 32–64 random ASCII letters/digits/_/-")
+    token = base64.b64encode(f"{BRIDGE_AUTH_USER}:{secret}".encode("ascii"))
+    return b"Basic " + token
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):
         return
 
+    def setup(self):
+        self.request.settimeout(10)
+        super().setup()
+
     def do_POST(self):
         self.close_connection = True
+        if self.path != "/":
+            self.send_error(404)
+            return
+        auth = self.headers.get_all("Authorization", [])
+        if len(auth) != 1 or not hmac.compare_digest(auth[0].encode("utf-8"), self.server.bridge_auth):
+            self.send_error(401)
+            return
+        lengths = self.headers.get_all("Content-Length", [])
+        if self.headers.get("Transfer-Encoding") or len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,6}", lengths[0]):
+            self.send_error(400)
+            return
+        size = int(lengths[0])
+        if not 0 < size <= MAX_RPC_BODY:
+            self.send_error(413)
+            return
 
         try:
-            n = int(
-                self.headers.get(
-                    "Content-Length",
-                    "0",
-                )
-            )
-
-            raw = self.rfile.read(n)
-
-            request = json.loads(
-                raw.decode()
-            )
+            raw = self.rfile.read(size)
+            if len(raw) != size:
+                raise ValueError("incomplete RPC request")
+            request = json.loads(raw.decode())
+            if not isinstance(request, dict):
+                raise ValueError("RPC request must be an object")
 
             method = request.get(
                 "method"
@@ -1566,13 +1612,16 @@ def main():
     ap.add_argument(
         "--listen",
         default="127.0.0.1",
+        choices=["127.0.0.1"],
     )
 
     ap.add_argument(
         "--port",
         type=int,
-        default=49332,
+        default=3932,
     )
+
+    ap.add_argument("--bridge-pass-file", default="", help="Separate CKPool→bridge Basic auth secret file (required)")
 
     ap.add_argument(
         "--vmesh-url",
@@ -1612,6 +1661,14 @@ def main():
     if args.self_test:
         self_test()
         return
+
+    if not args.bridge_pass_file:
+        raise SystemExit("CKPool bridge secret file required: --bridge-pass-file")
+    try:
+        with open(args.bridge_pass_file, encoding="ascii") as f:
+            auth_value = bridge_auth_value(f.read(256).strip())
+    except (OSError, ValueError, UnicodeError) as exc:
+        raise SystemExit("invalid or unreadable bridge secret file") from exc
 
     try:
         configured_dev_script = bytes.fromhex(args.developer_payout_script)
@@ -1662,6 +1719,7 @@ def main():
     )
 
     srv.core = core
+    srv.bridge_auth = auth_value
 
     print(
         "VargaMesh AuxPoW Bridge listening "

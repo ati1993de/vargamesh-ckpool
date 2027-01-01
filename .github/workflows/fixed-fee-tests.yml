@@ -1,4 +1,4 @@
-name: VargaMesh fixed fee tests
+name: VargaMesh bridge regression tests
 
 on:
   push:
@@ -17,8 +17,30 @@ jobs:
         with:
           python-version: '3.11'
       - name: Syntax check
-        run: python3 -m py_compile bridge/vargamesh-auxpow-bridge.py tests/test_bridge_fee.py
+        run: python3 -m py_compile bridge/vargamesh-auxpow-bridge.py tests/test_bridge_fee.py tests/test_bridge_security.py
       - name: AuxPoW bridge integration self-test
         run: python3 bridge/vargamesh-auxpow-bridge.py --self-test
       - name: Coinbase fee and payout unit tests
-        run: python3 -m unittest discover -s tests -p 'test_bridge_fee.py' -v
+        run: python3 -m unittest discover -s tests -p 'test_bridge_*.py' -v
+
+  native-build:
+    name: CKPool Linux build and C test suite
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y build-essential autoconf automake libtool pkg-config libcmocka-dev libssl-dev
+      - name: Regenerate build files
+        run: ./autogen.sh && ./configure
+      - name: Build
+        run: make -j2
+      - name: C unit tests
+        run: make -C tests check
+      - name: Unit test logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ckpool-test-logs
+          path: |
+            tests/test-suite.log
+            tests/unit/*.log

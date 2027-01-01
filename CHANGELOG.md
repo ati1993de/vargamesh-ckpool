@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.2 development - review and hardening
+
+- Require loopback CKPool-to-bridge RPC authentication with separate secret; reject missing/invalid auth and oversized input. Existing operator configuration must migrate before restart.
+- Reject inconsistent AuxPoW metadata and compact target; reject negative child heights and suppress native duplicate-as-new solve accounting.
+- Align example polling and documentation with Core v0.3.3 and distinguish the separate MiningHashPool services.
+- Expand offline regression coverage; disclose the commitment cache and production-validation limitations.
+
 ## v0.1.1 - pinned VMESH development fee
 
 - Lock the official AuxPoW bridge developer payout to
