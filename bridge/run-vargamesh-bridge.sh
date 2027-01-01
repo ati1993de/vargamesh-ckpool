@@ -2,7 +2,8 @@
 
 ENVFILE="/etc/vargamesh/mining.env"
 BRIDGE="/opt/vargamesh/mining/bin/vargamesh-auxpow-bridge.py"
-DEFAULT_PASSFILE="CHANGE_ME"
+DEFAULT_PASSFILE="/etc/vargamesh/core-rpc.secret"
+DEFAULT_BRIDGE_PASSFILE="/etc/vargamesh/bridge-rpc.secret"
 
 fail()
 {
@@ -60,6 +61,10 @@ PASSFILE="${VMESH_RPC_PASS_FILE:-$DEFAULT_PASSFILE}"
 [ -r "$PASSFILE" ] ||
     fail "RPC pass file missing/unreadable"
 
+BRIDGE_PASSFILE="${VMESH_BRIDGE_PASS_FILE:-$DEFAULT_BRIDGE_PASSFILE}"
+[ -r "$BRIDGE_PASSFILE" ] ||
+    fail "separate bridge pass file missing/unreadable"
+
 #
 # Defensive cleanup in case an old environment still contains it.
 #
@@ -71,5 +76,6 @@ exec /usr/bin/python3 "$BRIDGE" \
     --vmesh-url "$VMESH_RPC_URL" \
     --vmesh-user "$VMESH_RPC_USER" \
     --vmesh-pass-file "$PASSFILE" \
+    --bridge-pass-file "$BRIDGE_PASSFILE" \
     --developer-payout-script "$VMESH_DEVELOPER_PAYOUT_SCRIPT" \
     --parent-script "$VMESH_PARENT_SCRIPT"

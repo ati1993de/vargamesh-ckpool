@@ -2,9 +2,9 @@
   "btcd": [
     {
       "url": "127.0.0.1:3932",
-      "auth": "CHANGE_ME",
-      "pass": "CHANGE_ME",
-      "notify": true
+      "auth": "vmesh-ckpool",
+      "pass": "CHANGE_ME_TO_A_LONG_RANDOM_SECRET",
+      "notify": false
     }
   ],
   "btcaddress": "YOUR_VMESH_MINING_ADDRESS",

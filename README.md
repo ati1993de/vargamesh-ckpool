@@ -23,10 +23,11 @@ VargaMesh Core's VMESH-specific mining RPC functionality.
 
 | Project | Link |
 | --- | --- |
-| VargaMesh Website | https://mesh.vargatech.net |
+| VargaMesh Website | https://vargamesh.com/ |
 | VargaMesh Core | https://github.com/ati1993de/vargamesh-core |
 | VargaMesh Desktop | https://github.com/ati1993de/vargamesh-desktop |
-| VargaMesh Explorer | https://mempool.vargacoin.com |
+| VargaMesh Explorer | https://mempool.vargamesh.com/ |
+| MiningHashPool (separate pool service) | https://mininghashpool.com/ |
 
 ---
 
@@ -82,7 +83,7 @@ This repository contains:
 | VargaMesh Core RPC | `127.0.0.1:29667` |
 | VargaMesh Core P2P | `29666/TCP` |
 
-The VargaMesh Core RPC interface should normally remain bound to localhost.
+The VargaMesh Core RPC interface should remain bound to localhost. The bridge itself is restricted to `127.0.0.1` and requires separate Basic authentication from CKPool.
 
 Do not expose Core RPC directly to the public Internet.
 
@@ -106,8 +107,11 @@ Example:
 vm1q...example.worker1
 ```
 
-Miner password handling depends on the mining software and pool
-configuration.
+Miner password handling depends on the mining software and pool configuration.
+
+### Alternative: MiningHashPool
+
+[MiningHashPool](https://mininghashpool.com/) is a separate public SHA256d pool, not this CKPool software. Its [connection guide](https://mininghashpool.com/connect/) provides VMESH SOLO on Stratum V1 TCP port `4663` and authenticated encrypted Stratum V2 on port `5663`; its [Together VMESH](https://mininghashpool.com/together/vmesh/) mode uses separate ports `4773`/`5773` and a different direct-coinbase reward policy. See those sites for current pool fees and status. BTC SOLO and BCH SOLO are separately selectable networks. This repository’s synthetic parent exists only to prove VMESH child work; it neither submits a Bitcoin block nor provides a Bitcoin reward. A genuine BTC+VMESH merged pool is a distinct service.
 
 ---
 
@@ -161,7 +165,7 @@ Offline verification:
 ```bash
 python3 -m py_compile bridge/vargamesh-auxpow-bridge.py
 python3 bridge/vargamesh-auxpow-bridge.py --self-test
-python3 -m unittest discover -s tests -p 'test_bridge_fee.py' -v
+python3 -m unittest discover -s tests -p 'test_bridge_*.py' -v
 ```
 
 ---
@@ -195,13 +199,13 @@ Example:
   "btcd": [
     {
       "url": "127.0.0.1:3932",
-      "auth": "CHANGE_ME",
-      "pass": "CHANGE_ME",
-      "notify": true
+      "auth": "vmesh-ckpool",
+      "pass": "CHANGE_ME_TO_A_LONG_RANDOM_SECRET",
+      "notify": false
     }
   ],
   "btcaddress": "YOUR_VMESH_MINING_ADDRESS",
-  "btcsig": "/VMESH/",
+  "btcsig": "NEWCKPOOL For /VMESH/",
   "serverurl": [
     "0.0.0.0:3933"
   ],
@@ -220,7 +224,13 @@ Example:
 }
 ```
 
-The example values are not production credentials.
+The example values are not production credentials. Use the actual CKPool `-B` SOLO mode as shown in the systemd example. `notify: false` is intentional: the bridge returns no ZMQ notification endpoints, so CKPool must poll the synthetic best hash (see `generator_getbest`); enabling notify without a separate verified notifier can delay tip changes.
+
+### Bridge authentication migration (required before upgrading)
+
+The bridge now rejects missing or incorrect CKPool Basic credentials and non-loopback binds. Do **not** restart an existing deployment with these files before scheduling and applying its configuration migration. Generate a **separate** random 32–64-character ASCII secret (for example 32 random bytes in hex), store it in `/etc/vargamesh/bridge-rpc.secret` with restricted permissions, and set `VMESH_BRIDGE_PASS_FILE` in the operator-owned environment file. Set CKPool `btcd[].auth` to `vmesh-ckpool` and `btcd[].pass` to exactly that secret. Never put Core's RPC credential in the CKPool config; it remains in `VMESH_RPC_PASS_FILE` independently. Test the two corresponding configs in isolation before any coordinated restart. Port `3932` is the documented default; direct CLI users who used the old implicit `49332` must pass their original port explicitly or migrate both endpoints together. The shell launcher requires the existing separate `MAINNET-LAUNCH-APPROVED` marker as before.
+
+An authenticated loopback client may perform the limited mining RPC operations the bridge exposes; the credentials are not miner credentials. Do not proxy this endpoint onto the public network. The request size cap is 128 KiB for the synthetic coinbase-only RPC, and the HTTP socket has a ten-second read timeout. This is not a DDoS gateway.
 
 ---
 
@@ -231,8 +241,9 @@ The bridge sits between CKPool and VargaMesh Core.
 It provides the VMESH-specific work flow required by the VargaMesh mining
 stack.
 
-The implementation includes support for VMESH-specific mining work and
-commitment handling.
+The implementation includes support for VMESH-specific mining work and commitment handling. Core v0.3.3 provides the explicit `auxpow`, `auxpow_chainid`, `auxpow_childnonce`, and `auxpow_submit` fields; the bridge rejects missing or mismatched values, requires the AuxPoW version bit, and checks the compact target against `target`. VMESH mainnet uses chain ID and fixed child nonce `0x564d` (22093), ASERT/120-second block targets, 25 VMESH initial subsidy, halving every 1,051,200 blocks and 100-confirmation coinbase maturity; those are Core consensus rules, not synthetic parent rules.
+
+Known operational limitation: this version has a 64-entry volatile per-commitment cache. Multiple distinct miners/templates or a restart can evict outstanding commitments before a candidate arrives. This is **not** a validated large-farm implementation; no capacity or loss-free claim is made. Do not increase the cap alone without a measured memory and job-lifetime review. CKPool inherited tests and the bridge fixture checks do not substitute for actual end-to-end hardware and native-node testing.
 
 The bridge should normally be reachable only locally by CKPool.
 
@@ -257,7 +268,7 @@ Typical Linux build requirements include:
 - pkg-config
 - development libraries required by CKPool-LHR
 
-Follow the preserved upstream documentation for the exact build procedure.
+Build out of a clean clone with `./autogen.sh`, `./configure`, `make -j2` and `make check` (the tracked `configure` alone cannot generate the ignored `tests/Makefile.in`). The test link currently requires `libcmocka-dev`; install the normal build dependencies in a dedicated build environment. The bundled Jansson source is built by configure. Do not execute legacy installer scripts on production during a source review.
 
 ---
 
@@ -343,7 +354,7 @@ Bundled third-party components retain their respective licenses.
 
 Current public project status:
 
-**v0.1.1 / testing**
+**v0.1.2 development / testing**
 
 This repository is intended to make the VargaMesh mining stack reproducible
 and auditable.
