@@ -35,7 +35,7 @@ jobs:
       - name: Build
         run: make -j2
       - name: C unit tests
-        run: make check
+        run: make -C tests check
       - name: Unit test logs
         if: always()
         uses: actions/upload-artifact@v4

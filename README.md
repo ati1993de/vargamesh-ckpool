@@ -268,7 +268,7 @@ Typical Linux build requirements include:
 - pkg-config
 - development libraries required by CKPool-LHR
 
-Build out of a clean clone with `./autogen.sh`, `./configure`, `make -j2` and `make check` (the tracked `configure` alone cannot generate the ignored `tests/Makefile.in`). The test link currently requires `libcmocka-dev`; install the normal build dependencies in a dedicated build environment. The bundled Jansson source is built by configure. Do not execute legacy installer scripts on production during a source review.
+Build out of a clean clone with `./autogen.sh`, `./configure`, `make -j2` and `make -C tests check` (the tracked `configure` alone cannot generate the ignored `tests/Makefile.in`). The test link currently requires `libcmocka-dev`; install the normal build dependencies in a dedicated build environment. The bundled Jansson source is built by configure. The top-level `make check` also invokes the vendored Jansson formatting check, which failed in CI before the CKPool C tests ran; the command above runs the CKPool C test suite directly and does not claim that external vendor formatting checks passed. Do not execute legacy installer scripts on production during a source review.
 
 ---
 
